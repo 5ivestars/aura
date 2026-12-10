@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "aura"
-version = "0.1.0"
-description = "Server e client MCP che collegano i servizi AI agli impianti domotici Vimar tramite le KNX IoT 3rd Party API"
+version = "0.3.0"
+description = "Proof of Concept di AURA: server e client MCP che collegano i servizi AI agli impianti Vimar tramite le KNX IoT 3rd Party API"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -13,6 +13,7 @@ requires-python = ">=3.14"
 authors = [{ name = "5ive Stars" }]
 dependencies = [
     "fastmcp==4.2.0",
+    "httpx2==2.16.2",
 ]
 
 [project.optional-dependencies]
@@ -25,6 +26,9 @@ dev = [
 [project.scripts]
 aura-server = "aura.__main__:main"
 aura-client = "aura.client:main"
+aura-knx-login = "aura.knx_login:login_main"
+aura-knx-logout = "aura.knx_login:logout_main"
+aura-knx-discover = "aura.knx_discover:discover_main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/aura"]
@@ -46,4 +50,25 @@ line-length = 100
 target-version = "py314"
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP", "SIM"]
+# Regole di base, più quelle delle norme di codifica (Norme di Progetto v0.4.0, §2.2.3):
+# B006, B008, F403 ed E722 rientrano già in B, F ed E.
+select = [
+    "E", "F", "W", "I", "B", "UP", "SIM",
+    "PLW0603",  # nessuna variabile globale modificata dalle funzioni
+    "ANN001",   # annotazioni di tipo degli argomenti
+    "ANN201",   # annotazione del tipo restituito dalle funzioni pubbliche
+    "C901",     # complessità ciclomatica (MPS-5)
+    "BLE001",   # nessun except troppo generico
+    "T201",     # nessun print: i messaggi passano dal log
+    "S105",     # nessuna credenziale scritta nel codice
+]
+
+[tool.ruff.lint.mccabe]
+# Soglia accettabile di MPS-5 nel Piano di Qualifica (l'ottimale è 10).
+max-complexity = 15
+
+[tool.ruff.lint.per-file-ignores]
+# Le norme sulle annotazioni riguardano le funzioni pubbliche del prodotto: nei test le
+# funzioni ricevono le fixture di pytest. Le credenziali dei test sono finte, per il
+# servizio simulato (tests/knx_api.py).
+"tests/**" = ["ANN001", "ANN201", "S105"]

@@ -24,3 +24,8 @@ coverage.xml
 .DS_Store
 .idea/
 .vscode/
+
+# Metriche dell'integrazione continua
+coverage.json
+ruff.json
+complexity.json

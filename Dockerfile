@@ -9,7 +9,10 @@ WORKDIR /app
 
 COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
-RUN pip install . && useradd --create-home --uid 10001 aura
+RUN pip install . \
+    && useradd --create-home --uid 10001 aura \
+    && mkdir -p /var/lib/aura \
+    && chown aura:aura /var/lib/aura
 
 USER aura
 

@@ -26,7 +26,53 @@ jobs:
       - name: Formattazione
         run: ruff format --check .
       - name: Test con copertura (minimo 75%)
-        run: pytest
+        run: pytest --cov-report=json
+      - name: Metriche nel riepilogo (MPS-1, MPS-5, MPS-6, MPS-9)
+        # Anche se un passo precedente fallisce, purché la copertura sia stata misurata.
+        if: ${{ !cancelled() && hashFiles('coverage.json') != '' }}
+        run: |
+          ruff check . --exit-zero --output-format json > ruff.json
+          ruff check src --select C901 --config "lint.mccabe.max-complexity=0" \
+            --exit-zero --output-format json > complexity.json
+          python - >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          import json
+          import re
+
+          def percent(value):
+              return f"{value:.1f}".replace(".", ",") + "%"
+
+          def outcome(value, acceptable, optimal, higher_is_better=True):
+              if higher_is_better:
+                  ok, best = value >= acceptable, value >= optimal
+              else:
+                  ok, best = value <= acceptable, value <= optimal
+              return "Ottimale" if best else "Accettabile" if ok else "Sotto la soglia"
+
+          totals = json.load(open("coverage.json"))["totals"]
+          lines = 100 * totals["covered_lines"] / max(totals["num_statements"], 1)
+          branches = 100 * totals["covered_branches"] / max(totals["num_branches"], 1)
+          warnings = len(json.load(open("ruff.json")))
+          functions = [
+              (int(re.search(r"\((\d+) >", item["message"]).group(1)), item["message"].split("`")[1])
+              for item in json.load(open("complexity.json"))
+          ]
+          complexity, function = max(functions, default=(0, "-"))
+
+          print("## Metriche del codice (Piano di Qualifica)")
+          print()
+          print("| Metrica | Valore | Accettabile | Ottimale | Esito |")
+          print("|---|---|---|---|---|")
+          print(f"| MPS-1 Copertura delle righe | {percent(lines)} "
+                f"({totals['covered_lines']} su {totals['num_statements']}) "
+                f"| ≥ 75% | ≥ 90% | {outcome(lines, 75, 90)} |")
+          print(f"| MPS-9 Copertura dei rami | {percent(branches)} "
+                f"({totals['covered_branches']} su {totals['num_branches']}) "
+                f"| ≥ 60% | ≥ 80% | {outcome(branches, 60, 80)} |")
+          print(f"| MPS-5 Complessità ciclomatica massima | {complexity} (`{function}`) "
+                f"| ≤ 15 | ≤ 10 | {outcome(complexity, 15, 10, higher_is_better=False)} |")
+          print(f"| MPS-6 Avvisi di ruff | {warnings} | 0 | 0 "
+                f"| {outcome(warnings, 0, 0, higher_is_better=False)} |")
+          EOF
 
   docker:
     name: Build dell'immagine Docker
