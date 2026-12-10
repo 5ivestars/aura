@@ -8,7 +8,9 @@ cambiando solo la configurazione.
 
 from typing import Protocol
 
-from aura.domain import AccessStatus, Installation, Light, LightState
+from aura.domain import AccessStatus, Function, Installation, Light, LightState
+
+__all__ = ["InstallationGateway"]
 
 
 class InstallationGateway(Protocol):
@@ -23,6 +25,10 @@ class InstallationGateway(Protocol):
 
     async def list_installations(self) -> list[Installation]:
         """Restituisce gli impianti a cui l'utente ha accesso."""
+        ...
+
+    async def list_functions(self, installation_id: str) -> list[Function]:
+        """Restituisce tutte le funzioni di un impianto, luci comprese."""
         ...
 
     async def list_lights(self, installation_id: str) -> list[Light]:

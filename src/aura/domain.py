@@ -6,6 +6,8 @@ sia l'adattatore verso le KNX IoT 3rd Party API.
 
 from dataclasses import dataclass
 
+__all__ = ["AccessStatus", "Function", "Installation", "Light", "LightState"]
+
 
 @dataclass(frozen=True)
 class AccessStatus:
@@ -40,3 +42,18 @@ class LightState:
     name: str
     room: str
     is_on: bool
+
+
+@dataclass(frozen=True)
+class Function:
+    """Funzione dell'impianto (una luce, una tapparella, un termostato...).
+
+    `types` riporta i tipi indicati dall'impianto (per KNX, il campo `@type`):
+    servono a capire come l'impianto classifica le sue funzioni.
+    """
+
+    id: str
+    name: str
+    room: str
+    is_light: bool
+    types: tuple[str, ...] = ()

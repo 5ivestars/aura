@@ -1,3 +1,5 @@
+"""Test del client MCP da riga di comando (aura-client)."""
+
 import json
 
 import pytest

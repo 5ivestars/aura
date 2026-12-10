@@ -1,3 +1,5 @@
+"""Test dell'impianto simulato in memoria."""
+
 import pytest
 
 from aura.domain import Installation, Light, LightState
@@ -18,9 +20,16 @@ async def test_lists_demo_installation(gateway):
     ]
 
 
+async def test_functions_follow_the_kit_layout(gateway):
+    functions = await gateway.list_functions("kit-demo")
+    rooms = {function.room for function in functions}
+    assert rooms == {"Ingresso", "Soggiorno", "Bagno", "Camera da letto"}
+    assert sum(function.is_light for function in functions) == 3
+
+
 async def test_lists_lights_with_rooms(gateway):
     lights = await gateway.list_lights("kit-demo")
-    assert [light.room for light in lights] == ["Soggiorno", "Cucina", "Camera"]
+    assert [light.room for light in lights] == ["Soggiorno", "Bagno", "Camera da letto"]
     assert lights[0] == Light(id="luce-1", name="Luce soggiorno", room="Soggiorno")
 
 
@@ -35,9 +44,10 @@ async def test_unknown_installation(gateway):
         await gateway.list_lights("altro")
 
 
-async def test_unknown_light(gateway):
-    with pytest.raises(NotFoundError, match="luce-9"):
-        await gateway.get_light_state("kit-demo", "luce-9")
+@pytest.mark.parametrize("light_id", ["luce-9", "porta"])
+async def test_unknown_light(gateway, light_id):
+    with pytest.raises(NotFoundError, match=light_id):
+        await gateway.get_light_state("kit-demo", light_id)
 
 
 async def test_without_access():

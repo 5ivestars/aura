@@ -1,5 +1,7 @@
 """Errori del dominio, indipendenti dal protocollo MCP."""
 
+__all__ = ["AccessDeniedError", "ConfigError", "GatewayError", "NotFoundError"]
+
 
 class GatewayError(Exception):
     """Errore nella comunicazione con l'impianto."""

@@ -9,17 +9,20 @@ Esempi:
 import argparse
 import asyncio
 import json
-import sys
 from typing import Any
 
 from fastmcp import Client
 
-DEFAULT_URL = "http://127.0.0.1:8000/mcp"
+from aura import terminal
+
+__all__ = ["main", "run"]
+
+_DEFAULT_URL = "http://127.0.0.1:8000/mcp"
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="aura-client", description="Client MCP di AURA.")
-    parser.add_argument("--url", default=DEFAULT_URL, help=f"URL del server MCP ({DEFAULT_URL}).")
+    parser.add_argument("--url", default=_DEFAULT_URL, help=f"URL del server MCP ({_DEFAULT_URL}).")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("tools", help="Elenca gli strumenti esposti dal server.")
     call = commands.add_parser("call", help="Chiama uno strumento.")
@@ -50,14 +53,14 @@ async def run(argv: list[str] | None = None, transport: Any = None) -> int:
     async with Client(transport or args.url) as client:
         if args.command == "tools":
             for tool in await client.list_tools():
-                print(f"{tool.name}: {tool.description}")
+                terminal.say(f"{tool.name}: {tool.description}")
             return 0
         result = await client.call_tool(args.tool, _parse_tool_args(args.arg), raise_on_error=False)
         if result.is_error:
             message = " ".join(getattr(item, "text", "") for item in result.content)
-            print(f"Errore: {message}", file=sys.stderr)
+            terminal.error(f"Errore: {message}")
             return 1
-        print(json.dumps(result.structured_content, ensure_ascii=False, indent=2))
+        terminal.say(json.dumps(result.structured_content, ensure_ascii=False, indent=2))
         return 0
 
 
