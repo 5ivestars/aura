@@ -189,11 +189,11 @@ def test_login_reports_unwritable_token_file(tmp_path):
     [
         (
             {"authorize_url": "", "client_secret": "", "refresh_token": "r"},
-            "(refresh token del client) non c'è un login da fare",
+            "(refresh token dell'utente (AURA_KNX_REFRESH_TOKEN)) non c'è un login da fare",
         ),
         (
             {"authorize_url": "", "client_id": "", "client_secret": ""},
-            "AURA_KNX_GRANT=authorization_code e AURA_KNX_AUTHORIZE_URL",
+            "servono AURA_KNX_AUTHORIZE_URL, AURA_KNX_TOKEN_URL e AURA_KNX_REDIRECT_URI",
         ),
         ({"token_file": ""}, "AURA_KNX_TOKEN_FILE"),
     ],
@@ -204,80 +204,14 @@ def test_login_needs_configuration(tmp_path, changes, message):
     assert message in terminal.text
 
 
-def fail_read(prompt: str) -> str:
-    raise AssertionError("con le credenziali del client non si incolla niente")
-
-
-def test_client_credentials_checks_access_without_link(tmp_path):
-    api = FakeKnxApi()
-    api.token_payload = {"access_token": "token-1", "expires_in": 300, "token_type": "Bearer"}
-    api.valid_tokens = {"token-1"}
-    terminal = Terminal()
-    settings = login_settings(tmp_path, grant="client_credentials")
-    code = run_login(settings, read=fail_read, write=terminal.write, transport=api.transport())
-    assert code == 0
-    assert "Accesso con credenziali del client (client_credentials)" in terminal.text
-    assert "senza link da aprire" in terminal.text
-    assert "Token ottenuto, valido circa 5 minuti." in terminal.text
-    assert "Prova di lettura: Accesso alle KNX IoT 3rd Party API riuscito: 1 impianto" in (
-        terminal.text
-    )
-    assert "https://" not in terminal.text
-    assert api.token_requests == [
-        {"grant_type": "client_credentials", "scope": "openid knx", "basic": "aura:segreto"}
-    ]
-    assert not (tmp_path / "token.json").exists()
-    for secret in ("token-1", "segreto"):
-        assert secret not in terminal.text
-
-
-def test_client_credentials_without_link_also_without_grant(tmp_path):
+def test_client_credentials_alone_do_not_log_in(tmp_path):
+    # Le sole credenziali del client non si usano più (D101): niente richiesta di token.
     api = FakeKnxApi()
     terminal = Terminal()
     settings = login_settings(tmp_path, authorize_url="")
-    assert run_login(settings, write=terminal.write, transport=api.transport()) == 0
-    assert "Accesso con credenziali del client" in terminal.text
-    assert api.token_requests[0]["grant_type"] == "client_credentials"
-
-
-def test_client_credentials_rejected(tmp_path):
-    api = FakeKnxApi()
-    api.token_status = 401
-    api.token_error = "unauthorized_client"
-    terminal = Terminal()
-    settings = login_settings(tmp_path, grant="client_credentials")
-    assert run_login(settings, write=terminal.write, transport=api.transport()) == 1
-    assert (
-        "Accesso non riuscito: Autenticazione rifiutata (unauthorized_client): il client non è "
-        "abilitato" in terminal.text
-    )
-
-
-def test_client_credentials_token_ok_but_reading_fails(tmp_path):
-    api = FakeKnxApi()
-    api.token_payload = {"access_token": "token-1"}
-    api.valid_tokens = {"token-1"}
-    api.statuses["/installations"] = 403
-    terminal = Terminal()
-    settings = login_settings(tmp_path, grant="client_credentials")
-    assert run_login(settings, write=terminal.write, transport=api.transport()) == 1
-    assert "Token ottenuto. Il server" in terminal.text
-    assert "Prova di lettura: " in terminal.lines[-1]
-
-
-@pytest.mark.parametrize(
-    ("seconds", "text"),
-    [
-        (300, ", valido circa 5 minuti"),
-        (30, ", valido circa 1 minuti"),
-        (0, ""),
-        (True, ""),
-        (None, ""),
-    ],
-)
-def test_validity(seconds, text):
-    info = {} if seconds is None else {"expires_in": seconds}
-    assert knx_login._validity(info) == text
+    assert run_login(settings, write=terminal.write, transport=api.transport()) == 2
+    assert "non c'è un login da fare" in terminal.text
+    assert api.token_requests == []
 
 
 def free_port() -> int:
@@ -314,6 +248,10 @@ class Browser:
     def join(self) -> None:
         assert self.thread is not None
         self.thread.join(10)
+
+
+def fail_read(prompt: str) -> str:
+    raise AssertionError("con il ritorno ricevuto da solo non si incolla niente")
 
 
 def local_login(tmp_path, **changes):
@@ -510,18 +448,6 @@ def test_commands_read_the_environment(monkeypatch):
     assert (login_exit.value.code, logout_exit.value.code) == (0, 3)
     assert seen[0].knx.user_login
     assert logging.getLogger("httpx2").level == logging.WARNING
-    logging.getLogger("httpx2").setLevel(logging.NOTSET)
-
-
-def test_login_command_with_client_credentials(monkeypatch):
-    env = {**ENV, "AURA_KNX_GRANT": "client_credentials", "AURA_KNX_CLIENT_SECRET": "segreto"}
-    for name, value in env.items():
-        monkeypatch.setenv(name, value)
-    seen = []
-    monkeypatch.setattr(knx_login, "run_login", lambda settings, **kw: seen.append(settings) or 0)
-    with pytest.raises(SystemExit):
-        knx_login.login_main([])
-    assert seen[0].knx.client_credentials_only
     logging.getLogger("httpx2").setLevel(logging.NOTSET)
 
 

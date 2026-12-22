@@ -2,10 +2,12 @@
 
 Si occupa del formato JSON:API (`application/vnd.api+json`), della paginazione
 (`page[number]` è il numero di pagine da saltare, `page[size]` gli elementi per pagina),
+della scrittura dei valori dei punti dati (`PUT /datapoints/values`, scope `write`),
 del token Bearer e della traduzione degli errori HTTP in errori del dominio.
 I messaggi degli errori non contengono indirizzi, token o risposte del server.
 """
 
+import json
 import logging
 from typing import Any
 
@@ -16,7 +18,13 @@ from aura.errors import AccessDeniedError, GatewayError, NotFoundError
 from aura.http_trace import trace_hooks
 from aura.knx_auth import TokenProvider, create_token_provider
 
-__all__ = ["WELL_KNOWN_PATH", "JsonObject", "KnxApiClient", "UnsupportedOperationError"]
+__all__ = [
+    "DATAPOINT_VALUES_PATH",
+    "WELL_KNOWN_PATH",
+    "JsonObject",
+    "KnxApiClient",
+    "UnsupportedOperationError",
+]
 
 _logger = logging.getLogger(__name__)
 
@@ -26,6 +34,8 @@ WELL_KNOWN_PATH = "/.well-known/knx"
 _WELL_KNOWN_ACCEPT = "application/json, application/vnd.api+json"
 _PAGE_SIZE = 100
 _MAX_PAGES = 100
+# Scrittura dei valori dei punti dati (operazione updateDatapoints della specifica).
+DATAPOINT_VALUES_PATH = "/datapoints/values"
 
 type JsonObject = dict[str, Any]
 
@@ -35,7 +45,7 @@ class UnsupportedOperationError(GatewayError):
 
 
 class KnxApiClient:
-    """Legge le risorse delle KNX IoT 3rd Party API."""
+    """Legge le risorse delle KNX IoT 3rd Party API e scrive i valori dei punti dati."""
 
     def __init__(
         self,
@@ -119,6 +129,24 @@ class KnxApiClient:
                 break
         return items
 
+    async def put_datapoint_values(self, values: dict[str, str]) -> None:
+        """Scrive i valori indicati (id del punto dati -> valore come testo).
+
+        Il servizio risponde 204 se ha eseguito il comando, 202 se lo ha accettato e lo
+        esegue poco dopo: in entrambi i casi il comando è andato a buon fine.
+        """
+        body = {
+            "data": [
+                {"id": datapoint_id, "type": "datapoint", "attributes": {"value": value}}
+                for datapoint_id, value in values.items()
+            ]
+        }
+        content = json.dumps(body).encode()
+        response = await self._send(DATAPOINT_VALUES_PATH, None, method="PUT", content=content)
+        if response.status_code == 401 and self._tokens.invalidate():
+            response = await self._send(DATAPOINT_VALUES_PATH, None, method="PUT", content=content)
+        _raise_for_status(response, write=True)
+
     async def _get(
         self, path: str, params: dict[str, int] | None = None, *, accept: str | None = None
     ) -> JsonObject:
@@ -135,20 +163,30 @@ class KnxApiClient:
         return body
 
     async def _send(
-        self, path: str, params: dict[str, int] | None, accept: str | None = None
+        self,
+        path: str,
+        params: dict[str, int] | None,
+        accept: str | None = None,
+        *,
+        method: str = "GET",
+        content: bytes | None = None,
     ) -> httpx2.Response:
         token = await self._tokens.get_token()
         headers = {"Authorization": f"Bearer {token}"}
         if accept:
             headers["Accept"] = accept
+        if content is not None:
+            headers["Content-Type"] = _MEDIA_TYPE
         try:
-            response = await self._http.get(path, params=params, headers=headers)
+            response = await self._http.request(
+                method, path, params=params, headers=headers, content=content
+            )
         except httpx2.TimeoutException as error:
             raise GatewayError("Il servizio KNX IoT non risponde (timeout).") from error
         except httpx2.RequestError as error:
             _logger.warning("Richiesta al servizio KNX IoT non riuscita: %r", error)
             raise GatewayError("Impossibile raggiungere il servizio KNX IoT.") from error
-        _logger.debug("GET %s -> HTTP %d", path, response.status_code)
+        _logger.debug("%s %s -> HTTP %d", method, path, response.status_code)
         return response
 
 
@@ -162,19 +200,26 @@ def _collection_total(body: JsonObject) -> int | None:
     return None
 
 
-def _raise_for_status(response: httpx2.Response) -> None:
+def _raise_for_status(response: httpx2.Response, *, write: bool = False) -> None:
     status = response.status_code
     if 200 <= status < 300:
         return
     _log_server_error(response)
     if status == 401:
         raise AccessDeniedError("Accesso negato dal servizio KNX IoT: token non valido o scaduto.")
+    if status == 403 and write:
+        raise AccessDeniedError(
+            "Permessi insufficienti per i comandi sul servizio KNX IoT: serve lo scope 'write' "
+            "in AURA_KNX_SCOPE e poi un nuovo login con aura-knx-login."
+        )
     if status == 403:
         raise AccessDeniedError(
             "Permessi insufficienti sul servizio KNX IoT: serve almeno lo scope 'read'."
         )
     if status == 404:
         raise NotFoundError("Elemento non trovato sul servizio KNX IoT.")
+    if status in (400, 409, 422) and write:
+        raise GatewayError("Il servizio KNX IoT ha rifiutato il valore del comando.")
     if status in (405, 501):
         raise UnsupportedOperationError("Operazione non supportata dal servizio KNX IoT.")
     if status == 429:

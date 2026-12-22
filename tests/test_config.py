@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from aura.config import DEFAULT_LIGHT_TYPES, KnxSettings, Settings
+from aura.config import DEFAULT_GROUP_TYPES, DEFAULT_LIGHT_TYPES, KnxSettings, Settings
 from aura.errors import ConfigError
 
 
@@ -79,6 +79,7 @@ def test_reads_knx_settings():
         "AURA_KNX_CLIENT_AUTH": "POST",
         "AURA_KNX_TIMEOUT": "5",
         "AURA_KNX_LIGHT_TYPES": " Light , switching ,",
+        "AURA_KNX_GROUP_TYPES": " Gruppo, ,lightGroup",
     }
     knx = Settings.from_env(env).knx
     assert knx.base_url == "https://knx.example.test/api/v1"
@@ -86,14 +87,16 @@ def test_reads_knx_settings():
     assert knx.resolved_token_url == "https://auth.example.test/token"
     assert (knx.scope, knx.timeout, knx.client_auth) == ("read write", 5.0, "post")
     assert knx.light_types == ("light", "switching")
+    assert knx.group_types == ("gruppo", "lightgroup")
 
 
 def test_knx_defaults():
     knx = Settings.from_env(KNX_OK).knx
-    assert knx.scope == "read"
+    assert knx.scope == "read write"
     assert knx.client_auth == "basic"
     assert knx.timeout == 10.0
     assert knx.light_types == DEFAULT_LIGHT_TYPES
+    assert knx.group_types == DEFAULT_GROUP_TYPES
 
 
 LOGIN_ENV = {
@@ -147,9 +150,15 @@ def test_http_trace_flag(raw, expected):
 
 
 def test_secrets_are_not_in_repr():
-    env = {**KNX_OK, "AURA_KNX_CLIENT_ID": "aura", "AURA_KNX_CLIENT_SECRET": "segreto"}
+    env = {
+        **KNX_OK,
+        "AURA_KNX_CLIENT_ID": "aura",
+        "AURA_KNX_CLIENT_SECRET": "segreto",
+        "AURA_KNX_REFRESH_TOKEN": "rinnovo",
+    }
     text = repr(Settings.from_env(env))
     assert "segreto" not in text
+    assert "rinnovo" not in text
     assert "'token'" not in text
 
 
@@ -168,8 +177,11 @@ def test_http_only_for_local_mock(url):
         ({"AURA_KNX_BASE_URL": "knx.example.test"}, "URL completo"),
         ({"AURA_KNX_BASE_URL": "http://knx.example.test"}, "https"),
         ({"AURA_KNX_TOKEN_URL": "ftp://knx.example.test"}, "AURA_KNX_TOKEN_URL deve usare https"),
-        ({"AURA_KNX_ACCESS_TOKEN": ""}, "AURA_KNX_ACCESS_TOKEN oppure AURA_KNX_CLIENT_ID"),
-        ({"AURA_KNX_ACCESS_TOKEN": "", "AURA_KNX_CLIENT_ID": "aura"}, "da solo non basta"),
+        ({"AURA_KNX_ACCESS_TOKEN": ""}, "login dell'utente .* oppure AURA_KNX_ACCESS_TOKEN"),
+        (
+            {"AURA_KNX_CLIENT_ID": "aura", "AURA_KNX_CLIENT_SECRET": "segreto"},
+            "Con AURA_KNX_CLIENT_ID serve il login dell'utente",
+        ),
         ({"AURA_KNX_CLIENT_AUTH": "header"}, "AURA_KNX_CLIENT_AUTH deve valere basic o post"),
         ({"AURA_KNX_TIMEOUT": "lento"}, "AURA_KNX_TIMEOUT deve essere un numero"),
         ({"AURA_KNX_TIMEOUT": "0"}, "tra 0 e 120"),
@@ -182,45 +194,30 @@ def test_rejects_invalid_knx_settings(changes, message):
         Settings.from_env({**KNX_OK, **changes})
 
 
-CLIENT_ONLY_ENV = {
-    **LOGIN_ENV,
-    "AURA_KNX_GRANT": " Client_Credentials ",
-    "AURA_KNX_CLIENT_SECRET": "segreto",
-}
+def test_client_credentials_alone_are_refused():
+    # Il servizio reale non accetta le sole credenziali del client (D101): senza login né
+    # refresh token la configurazione non è valida, anche con il vecchio AURA_KNX_GRANT.
+    env = {
+        **KNX_OK,
+        "AURA_KNX_ACCESS_TOKEN": "",
+        "AURA_KNX_CLIENT_ID": "aura",
+        "AURA_KNX_CLIENT_SECRET": "segreto",
+        "AURA_KNX_GRANT": "client_credentials",
+    }
+    with pytest.raises(ConfigError, match="serve il login dell'utente"):
+        Settings.from_env(env)
 
 
-def test_client_credentials_grant_ignores_user_login_settings():
-    knx = Settings.from_env(CLIENT_ONLY_ENV).knx
-    assert knx.grant == "client_credentials"
-    assert knx.client_credentials_only
-    assert not knx.user_login
-    assert knx.access_mode == "credenziali del client (client_credentials)"
-    # Le variabili del login possono restare nel file anche se non valide: non si usano.
-    broken_login = {**CLIENT_ONLY_ENV, "AURA_KNX_REDIRECT_URI": "", "AURA_KNX_AUTHORIZE_URL": "x"}
-    assert Settings.from_env(broken_login).knx.client_credentials_only
-
-
-@pytest.mark.parametrize(
-    ("changes", "message"),
-    [
-        ({"AURA_KNX_CLIENT_SECRET": ""}, "client_credentials serve AURA_KNX_CLIENT_SECRET.$"),
-        (
-            {"AURA_KNX_CLIENT_ID": "", "AURA_KNX_CLIENT_SECRET": "", "AURA_KNX_ACCESS_TOKEN": "t"},
-            "servono AURA_KNX_CLIENT_ID e AURA_KNX_CLIENT_SECRET",
-        ),
-        ({"AURA_KNX_GRANT": "password"}, "AURA_KNX_GRANT deve valere client_credentials o"),
-    ],
-)
-def test_rejects_invalid_grant(changes, message):
-    with pytest.raises(ConfigError, match=message):
-        Settings.from_env({**CLIENT_ONLY_ENV, **changes})
-
-
-def test_explicit_user_login_needs_authorize_url():
-    env = {**LOGIN_ENV, "AURA_KNX_GRANT": "authorization_code"}
+def test_old_grant_variable_is_ignored():
+    env = {**LOGIN_ENV, "AURA_KNX_GRANT": "client_credentials"}
     assert Settings.from_env(env).knx.user_login
-    with pytest.raises(ConfigError, match="servono anche AURA_KNX_AUTHORIZE_URL"):
-        Settings.from_env({**env, "AURA_KNX_AUTHORIZE_URL": ""})
+
+
+def test_refresh_token_without_login():
+    env = {**KNX_OK, "AURA_KNX_ACCESS_TOKEN": "", "AURA_KNX_CLIENT_ID": "aura"}
+    knx = Settings.from_env({**env, "AURA_KNX_REFRESH_TOKEN": "refresh"}).knx
+    assert not knx.user_login
+    assert knx.refresh_token == "refresh"
 
 
 @pytest.mark.parametrize(
@@ -228,17 +225,12 @@ def test_explicit_user_login_needs_authorize_url():
     [
         ({"access_token": "t"}, "token fisso (AURA_KNX_ACCESS_TOKEN)"),
         (
-            {"client_id": "aura", "client_secret": "s"},
-            "credenziali del client (client_credentials)",
+            {"client_id": "aura", "refresh_token": "r"},
+            "refresh token dell'utente (AURA_KNX_REFRESH_TOKEN)",
         ),
-        ({"client_id": "aura", "refresh_token": "r"}, "refresh token del client"),
         (
             {"client_id": "aura", "authorize_url": "https://a"},
             "login dell'utente (authorization_code)",
-        ),
-        (
-            {"client_id": "aura", "authorize_url": "https://a", "grant": "client_credentials"},
-            "credenziali del client (client_credentials)",
         ),
     ],
 )

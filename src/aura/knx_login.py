@@ -1,8 +1,8 @@
 """Comandi `aura-knx-login` e `aura-knx-logout` per l'accesso OAuth2 alle KNX IoT API.
 
-Con `authorization_code` gestisce login nel browser (PKCE S256, redirect locale o `--incolla`),
-salva il refresh token in `AURA_KNX_TOKEN_FILE` e verifica l'accesso; con `client_credentials`
-verifica direttamente token e impianti. Nessuna credenziale o token viene mostrato a schermo.
+Gestisce il login dell'utente nel browser (authorization code con PKCE S256, redirect locale o
+`--incolla`), salva il refresh token in `AURA_KNX_TOKEN_FILE` e verifica l'accesso. Nessuna
+credenziale o token viene mostrato a schermo.
 """
 
 import argparse
@@ -22,7 +22,6 @@ import httpx2
 from aura import terminal
 from aura.bootstrap import configure_logging
 from aura.config import Settings
-from aura.domain import AccessStatus
 from aura.errors import ConfigError, GatewayError
 from aura.http_trace import trace_hooks
 from aura.knx_auth import OAuth2Token
@@ -133,12 +132,10 @@ def run_login(
     """
     knx = settings.knx
     if not knx.user_login:
-        if knx.client_id and knx.client_secret:
-            return _check_client_access(settings, write=write, transport=transport)
         write(
             f"Con questa configurazione ({knx.access_mode}) non c'è un login da fare. Per il "
-            "login dell'utente servono AURA_KNX_GRANT=authorization_code e "
-            "AURA_KNX_AUTHORIZE_URL in config.env (vedi config.env.example)."
+            "login dell'utente servono AURA_KNX_AUTHORIZE_URL, AURA_KNX_TOKEN_URL e "
+            "AURA_KNX_REDIRECT_URI in config.env (vedi config.env.example)."
         )
         return 2
     if not knx.token_file:
@@ -278,27 +275,6 @@ def _store_error(settings: Settings, error: OSError) -> str:
     )
 
 
-def _check_client_access(
-    settings: Settings,
-    *,
-    write: Callable[[str], None],
-    transport: httpx2.AsyncBaseTransport | None,
-) -> int:
-    """Accesso con le credenziali del client: niente login, si prova solo che funzioni."""
-    write(
-        f"Accesso con {settings.knx.access_mode}: AURA chiede il token da sola con client id "
-        "e secret, senza login dell'utente e senza link da aprire."
-    )
-    try:
-        info, status = asyncio.run(_client_access(settings, transport))
-    except GatewayError as error:
-        write(f"Accesso non riuscito: {error}")
-        return 1
-    write(f"Token ottenuto{_validity(info)}. Il server ne chiede uno nuovo da solo quando scade.")
-    write(f"Prova di lettura: {status.detail}")
-    return 0 if status.connected else 1
-
-
 def run_logout(
     settings: Settings,
     *,
@@ -343,21 +319,6 @@ async def _complete_login(
     return info, status.detail
 
 
-async def _client_access(
-    settings: Settings, transport: httpx2.AsyncBaseTransport | None
-) -> tuple[dict[str, Any], AccessStatus]:
-    knx = settings.knx
-    async with _http(settings, transport) as http:
-        tokens = OAuth2Token(knx, http)
-        await tokens.get_token()
-        client = KnxApiClient(knx, transport=transport, tokens=tokens)
-        try:
-            status = await KnxIotGateway(settings, client=client).check_access()
-        finally:
-            await client.aclose()
-    return tokens.token_info, status
-
-
 async def _logout(settings: Settings, transport: httpx2.AsyncBaseTransport | None) -> int | None:
     knx = settings.knx
     async with _http(settings, transport) as http:
@@ -393,14 +354,6 @@ def _session_note(info: dict[str, Any]) -> str:
     )
 
 
-def _validity(info: dict[str, Any]) -> str:
-    """Durata del token, secondo la risposta del servizio (testo vuoto se non la dice)."""
-    seconds = info.get("expires_in")
-    if not isinstance(seconds, int) or isinstance(seconds, bool) or seconds <= 0:
-        return ""
-    return f", valido circa {max(seconds // 60, 1)} minuti"
-
-
 def _first(params: dict[str, list[str]], name: str) -> str:
     values = params.get(name)
     return values[0] if values else ""
@@ -422,10 +375,7 @@ def login_main(argv: list[str] | None = None) -> None:
     """Comando `aura-knx-login`."""
     parser = argparse.ArgumentParser(
         prog="aura-knx-login",
-        description=(
-            "Login dell'utente sul servizio KNX IoT (OAuth2 authorization code); con "
-            "AURA_KNX_GRANT=client_credentials prova l'accesso con client id e secret."
-        ),
+        description="Login dell'utente sul servizio KNX IoT (OAuth2 authorization code con PKCE).",
     )
     parser.add_argument(
         "--incolla",

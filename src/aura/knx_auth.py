@@ -1,13 +1,12 @@
 """Token di accesso OAuth2 per le KNX IoT 3rd Party API.
 
-Secondo la specifica pubblica (v2.1.0) le risorse si leggono con un token Bearer,
-rilasciato dall'endpoint dei token (`/oauth/access`, relativo all'URL base, se il
-servizio non ne indica un altro) con i grant `client_credentials`, `authorization_code`
-e `refresh_token`; il client si autentica con HTTP Basic. Quando il servizio chiede il
-login dell'utente (AURA_KNX_AUTHORIZE_URL), il primo token si ottiene con il comando
-`aura-knx-login` (modulo knx_login) e il refresh token si conserva in AURA_KNX_TOKEN_FILE.
-Con AURA_KNX_GRANT=client_credentials, invece, il token si chiede solo con client id e
-secret, senza utente né refresh token.
+Secondo la specifica pubblica (v2.1.0) le risorse si leggono e si scrivono con un token
+Bearer, rilasciato dall'endpoint dei token (`/oauth/access`, relativo all'URL base, se il
+servizio non ne indica un altro); il client si autentica con HTTP Basic. AURA usa solo
+l'accesso dell'utente: il primo token si ottiene con il login (grant `authorization_code`,
+comando `aura-knx-login` del modulo knx_login), poi si rinnova con il grant `refresh_token`
+e il refresh token si conserva in AURA_KNX_TOKEN_FILE. Le sole credenziali del client non
+si usano: il servizio reale non le accetta (verbale esterno del 2026-12-09, D101).
 """
 
 import asyncio
@@ -42,8 +41,8 @@ _OAUTH_ERROR_HINTS = {
         "(AURA_KNX_AUTHORIZE_URL e aura-knx-login)"
     ),
     "unsupported_grant_type": (
-        "il servizio non accetta l'accesso con le sole credenziali del client: serve il login "
-        "dell'utente (AURA_KNX_AUTHORIZE_URL e aura-knx-login)"
+        "il servizio non accetta questo tipo di accesso: serve il login dell'utente "
+        "(AURA_KNX_AUTHORIZE_URL e aura-knx-login)"
     ),
     "invalid_scope": "scope non valido: controllare AURA_KNX_SCOPE",
     "invalid_grant": f"sessione scaduta o refresh token non valido: {_LOGIN_HINT}",
@@ -54,25 +53,6 @@ _LOGIN_ERROR_HINTS = {
     "invalid_grant": (
         "codice scaduto o già usato, oppure AURA_KNX_REDIRECT_URI diverso da quello "
         "registrato: ripetere il login, incollando l'indirizzo subito"
-    ),
-}
-# Con le sole credenziali del client alcuni errori vogliono dire altro.
-_USER_LOGIN_ALTERNATIVE = (
-    "oppure usare il login dell'utente (AURA_KNX_GRANT=authorization_code e aura-knx-login)"
-)
-_CLIENT_CREDENTIALS_HINTS = {
-    "unauthorized_client": (
-        "il client non è abilitato all'accesso con le sole credenziali del client (con Keycloak: "
-        "opzione Service accounts del client): chiedere al fornitore del servizio di abilitarlo, "
-        f"{_USER_LOGIN_ALTERNATIVE}"
-    ),
-    "unsupported_grant_type": (
-        "il servizio non accetta l'accesso con le sole credenziali del client: chiedere al "
-        f"fornitore del servizio di abilitarlo, {_USER_LOGIN_ALTERNATIVE}"
-    ),
-    "invalid_scope": (
-        "scope non valido: controllare AURA_KNX_SCOPE (con le sole credenziali del client gli "
-        "scope del login dell'utente, come offline_access, di solito non servono)"
     ),
 }
 _LOGIN_REQUIRED = f"Serve il login dell'utente sul servizio KNX IoT: {_LOGIN_HINT}."
@@ -108,14 +88,10 @@ class StaticToken:
 class OAuth2Token:
     """Token ottenuto e rinnovato dall'endpoint dei token.
 
-    Con un refresh token (da AURA_KNX_TOKEN_FILE, scritto da aura-knx-login, oppure da
-    AURA_KNX_REFRESH_TOKEN) usa il grant `refresh_token`. Senza, usa `client_credentials`,
-    salvo quando il servizio chiede il login dell'utente: allora chiede di eseguirlo.
-    Il refresh token nuovo restituito a ogni rinnovo si salva subito nel file.
-
-    Con AURA_KNX_GRANT=client_credentials usa solo client id e secret: ignora token fissi,
-    refresh token e file dei token, e chiede un token nuovo quando quello attuale scade o
-    viene rifiutato.
+    Usa il grant `refresh_token` con il refresh token dell'utente (da AURA_KNX_TOKEN_FILE,
+    scritto da aura-knx-login, oppure da AURA_KNX_REFRESH_TOKEN); se non c'è, chiede di
+    eseguire il login. Il refresh token nuovo restituito a ogni rinnovo si salva subito nel
+    file.
     """
 
     def __init__(
@@ -129,19 +105,12 @@ class OAuth2Token:
         self._settings = settings
         self._http = http
         self._clock = clock
-        self._client_only = settings.client_credentials_only
         self._store = store
-        self._token = "" if self._client_only else settings.access_token
+        self._token = settings.access_token
         self._expires_at: float | None = None
-        self._refresh_token = "" if self._client_only else settings.refresh_token
+        self._refresh_token = settings.refresh_token
         self._last_stored = ""
         self._lock = asyncio.Lock()
-        self._info: dict[str, Any] = {}
-
-    @property
-    def token_info(self) -> dict[str, Any]:
-        """Campi pubblici dell'ultima risposta dell'endpoint dei token (niente token)."""
-        return dict(self._info)
 
     async def get_token(self) -> str:
         async with self._lock:
@@ -183,16 +152,12 @@ class OAuth2Token:
         Restituisce lo stato HTTP della risposta al logout, oppure None se il servizio
         non è stato contattato.
         """
-        if self._client_only and self._store is not None:
-            # Sessione di un login dell'utente fatto prima di passare a client_credentials.
-            refresh_token = self._store.load()
-        else:
-            refresh_token = self._current_refresh_token()
+        refresh_token = self._current_refresh_token()
         status = None
         if refresh_token and self._settings.logout_url:
             data, auth = self._client_auth({"refresh_token": refresh_token})
             try:
-                response = await self._http.post(self._settings.logout_url, data=data, auth=auth)
+                response = await self._http.post(self._settings.logout_url, data=data, **auth)
                 status = response.status_code
             except httpx2.RequestError as error:
                 _logger.warning("Logout sul servizio non riuscito: %r", error)
@@ -205,8 +170,6 @@ class OAuth2Token:
 
     def _current_refresh_token(self) -> str:
         """Refresh token da usare; uno nuovo nel file (dopo un login) vince su quello in memoria."""
-        if self._client_only:
-            return ""
         if self._store is not None:
             stored = self._store.load()
             if stored and stored != self._last_stored:
@@ -216,24 +179,25 @@ class OAuth2Token:
 
     async def _renew(self) -> None:
         refresh_token = self._current_refresh_token()
-        if refresh_token:
-            data = {"grant_type": "refresh_token", "refresh_token": refresh_token}
-        elif self._settings.user_login:
+        if not refresh_token:
             raise AccessDeniedError(_LOGIN_REQUIRED)
-        else:
-            data = {"grant_type": "client_credentials", "scope": self._settings.scope}
+        data = {"grant_type": "refresh_token", "refresh_token": refresh_token}
         payload = await self._post_token(data)
         self._accept(payload, data["grant_type"])
 
-    def _client_auth(self, data: dict[str, str]) -> tuple[dict[str, str], httpx2.BasicAuth | None]:
-        """Aggiunge l'autenticazione del client: HTTP Basic oppure campi nel corpo."""
+    def _client_auth(self, data: dict[str, str]) -> tuple[dict[str, str], dict[str, Any]]:
+        """Aggiunge l'autenticazione del client: HTTP Basic oppure campi nel corpo.
+
+        Restituisce i campi del corpo e gli argomenti da aggiungere alla richiesta (`auth`
+        solo con HTTP Basic).
+        """
         settings = self._settings
         if settings.client_secret and settings.client_auth == "basic":
-            return data, httpx2.BasicAuth(settings.client_id, settings.client_secret)
+            return data, {"auth": httpx2.BasicAuth(settings.client_id, settings.client_secret)}
         data = {**data, "client_id": settings.client_id}
         if settings.client_secret:
             data["client_secret"] = settings.client_secret
-        return data, None
+        return data, {}
 
     async def _post_token(self, data: dict[str, str]) -> dict[str, Any]:
         """Chiede un token all'endpoint dei token e restituisce la risposta già controllata."""
@@ -243,8 +207,8 @@ class OAuth2Token:
             response = await self._http.post(
                 self._settings.resolved_token_url,
                 data=body,
-                auth=auth,
                 headers={"Accept": "application/json"},
+                **auth,
             )
         except httpx2.TimeoutException as error:
             raise GatewayError("Il servizio di autenticazione non risponde (timeout).") from error
@@ -266,23 +230,20 @@ class OAuth2Token:
             payload = response.json()
         except ValueError:
             payload = None
-        token = payload.get("access_token") if isinstance(payload, dict) else None
-        if not isinstance(token, str) or not token:
+        if not isinstance(payload, dict) or not _has_token(payload):
             raise GatewayError("Il servizio di autenticazione non ha restituito un token valido.")
         return payload
 
     def _accept(self, payload: dict[str, Any], grant_type: str, *, strict: bool = False) -> None:
         """Tiene il token nuovo, calcola la scadenza e salva l'eventuale refresh token."""
         self._token = payload["access_token"]
-        self._info = {key: payload[key] for key in _PUBLIC_TOKEN_FIELDS if key in payload}
         expires_in = payload.get("expires_in")
         if isinstance(expires_in, int | float) and not isinstance(expires_in, bool):
             self._expires_at = self._clock() + max(expires_in - _REFRESH_MARGIN_SECONDS, 0.0)
         else:
             self._expires_at = None
         new_refresh = payload.get("refresh_token")
-        # Con le sole credenziali del client un eventuale refresh token non serve: si ignora.
-        if isinstance(new_refresh, str) and new_refresh and not self._client_only:
+        if isinstance(new_refresh, str) and new_refresh:
             self._save_refresh_token(new_refresh, strict=strict)
         _logger.info("Nuovo token di accesso KNX ottenuto (grant %s).", grant_type)
 
@@ -318,6 +279,11 @@ class OAuth2Token:
             self._last_stored = self._store.load()
 
 
+def _has_token(payload: dict[str, Any]) -> bool:
+    token = payload.get("access_token")
+    return isinstance(token, str) and bool(token)
+
+
 def _rejection(response: httpx2.Response, grant_type: str) -> tuple[str | None, str]:
     """Codice OAuth2 (se c'è) e messaggio per un token rifiutato."""
     try:
@@ -336,8 +302,6 @@ def _rejection(response: httpx2.Response, grant_type: str) -> tuple[str | None, 
     hints = _OAUTH_ERROR_HINTS
     if grant_type == "authorization_code":
         hints = {**_OAUTH_ERROR_HINTS, **_LOGIN_ERROR_HINTS}
-    elif grant_type == "client_credentials":
-        hints = {**_OAUTH_ERROR_HINTS, **_CLIENT_CREDENTIALS_HINTS}
     hint = hints.get(code or "", "controllare le credenziali KNX in config.env")
     if code:
         return code, f"Autenticazione rifiutata ({code}): {hint}."
@@ -345,12 +309,8 @@ def _rejection(response: httpx2.Response, grant_type: str) -> tuple[str | None, 
 
 
 def create_token_provider(settings: KnxSettings, http: httpx2.AsyncClient) -> TokenProvider:
-    """Con un client OAuth2 configurato i token si rinnovano da soli, altrimenti token fisso.
-
-    Con le sole credenziali del client il file dei token non serve e non si apre.
-    """
+    """Con un client OAuth2 configurato i token si rinnovano da soli, altrimenti token fisso."""
     if settings.client_id:
-        use_file = settings.token_file and not settings.client_credentials_only
-        store = TokenStore(settings.token_file) if use_file else None
+        store = TokenStore(settings.token_file) if settings.token_file else None
         return OAuth2Token(settings, http, store=store)
     return StaticToken(settings.access_token)

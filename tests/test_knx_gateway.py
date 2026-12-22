@@ -1,4 +1,4 @@
-"""Test dell'adattatore KNX IoT sul finto servizio: impianti, funzioni, luci, stato, errori."""
+"""Test dell'adattatore KNX IoT sul finto servizio: impianti, funzioni, luci, stato, comandi."""
 
 from dataclasses import replace
 
@@ -8,7 +8,7 @@ from knx_api import BASE_URL, TOKEN, scaling_datapoint, switch_datapoint
 
 from aura import knx_client
 from aura.config import KnxSettings, Settings
-from aura.domain import Installation, Light, LightState
+from aura.domain import Installation, Light, LightCommand, LightState, command_detail
 from aura.errors import AccessDeniedError, GatewayError, NotFoundError
 from aura.knx_client import KnxApiClient
 from aura.knx_gateway import NO_ROOM, KnxIotGateway
@@ -353,3 +353,241 @@ async def test_empty_light_id(knx_api, knx_gateway, light_id):
     with pytest.raises(NotFoundError, match="non esiste"):
         await knx_gateway.get_light_state("inst-1", light_id)
     assert not any(b"/functions/" in r.url.raw_path for r in knx_api.requests)
+
+
+def vimar_like_light(api, function_id="luce-1", *, state="On", enum=True) -> None:
+    """Luce con un punto dati di solo comando e uno di stato con i valori ammessi."""
+    command = untyped_datapoint(None, readable=False, writable=True)
+    status = untyped_datapoint(state)
+    if enum:
+        status["attributes"]["enum"] = ["Off", "On"]
+    api.datapoints[function_id] = [{"id": "comando", **command}, {"id": "stato", **status}]
+
+
+async def test_turns_a_light_on_and_off(knx_api, knx_gateway):
+    command = await knx_gateway.set_light_state("inst-1", "luce-2", True)
+    assert command == LightCommand(
+        id="luce-2",
+        name="Luce bagno",
+        room="Bagno",
+        requested_on=True,
+        detail=command_detail(True),
+    )
+    assert knx_api.writes == [
+        {"data": [{"id": "luce-2-dp0", "type": "datapoint", "attributes": {"value": "on"}}]}
+    ]
+    assert (await knx_gateway.get_light_state("inst-1", "luce-2")).is_on
+    await knx_gateway.set_light_state("inst-1", "luce-2", False)
+    assert knx_api.writes[-1]["data"][0]["attributes"]["value"] == "off"
+    assert not (await knx_gateway.get_light_state("inst-1", "luce-2")).is_on
+
+
+async def test_command_request_follows_the_specification(knx_api, knx_gateway):
+    await knx_gateway.set_light_state("inst-1", "luce-1", False)
+    request = knx_api.requests[-1]
+    assert request.method == "PUT"
+    assert str(request.url) == f"{BASE_URL}/datapoints/values"
+    assert request.headers["Content-Type"] == "application/vnd.api+json"
+    assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+
+
+@pytest.mark.parametrize(("on", "value"), [(True, "On"), (False, "Off")])
+async def test_command_uses_the_values_of_the_status_datapoint(knx_api, knx_gateway, on, value):
+    vimar_like_light(knx_api, state="Off" if on else "On")
+    await knx_gateway.set_light_state("inst-1", "luce-1", on)
+    assert knx_api.writes[-1]["data"] == [
+        {"id": "comando", "type": "datapoint", "attributes": {"value": value}}
+    ]
+    assert (await knx_gateway.get_light_state("inst-1", "luce-1")).is_on is on
+
+
+async def test_command_prefers_the_values_of_the_command_datapoint(knx_api, knx_gateway):
+    vimar_like_light(knx_api, enum=False)
+    knx_api.datapoints["luce-1"][0]["attributes"]["enum"] = ["0", "1"]
+    await knx_gateway.set_light_state("inst-1", "luce-1", True)
+    assert knx_api.writes[-1]["data"][0]["attributes"]["value"] == "1"
+
+
+async def test_command_without_values_uses_on_off(knx_api, knx_gateway):
+    vimar_like_light(knx_api, enum=False)
+    await knx_gateway.set_light_state("inst-1", "luce-1", True)
+    assert knx_api.writes[-1]["data"][0] == {
+        "id": "comando",
+        "type": "datapoint",
+        "attributes": {"value": "on"},
+    }
+
+
+async def test_command_prefers_the_command_datapoint(knx_api, knx_gateway):
+    knx_api.datapoints["luce-1"] = [
+        {"id": "stato", **switch_datapoint("on", title="Stato")},
+        {"id": "comando", **switch_datapoint("on", title="Accensione")},
+        {"id": "livello", **scaling_datapoint("40")},
+    ]
+    await knx_gateway.set_light_state("inst-1", "luce-1", False)
+    assert knx_api.writes[-1]["data"][0]["id"] == "comando"
+
+
+async def test_command_on_datapoints_without_writable_flag(knx_api, knx_gateway):
+    datapoint = switch_datapoint("off")
+    del datapoint["attributes"]["writable"]
+    knx_api.datapoints["luce-1"] = [{"id": "dp", **datapoint}]
+    await knx_gateway.set_light_state("inst-1", "luce-1", True)
+    assert knx_api.writes[-1]["data"][0]["id"] == "dp"
+
+
+@pytest.mark.parametrize(
+    "datapoints",
+    [
+        [],
+        [{"id": "sola-lettura", **switch_datapoint("on", writable=False)}],
+        [{"id": "livello", **scaling_datapoint("40")}],
+        [{**switch_datapoint("on")}],
+    ],
+)
+async def test_light_without_command_datapoint(knx_api, knx_gateway, datapoints):
+    knx_api.datapoints["luce-1"] = datapoints
+    with pytest.raises(GatewayError, match="punto dati di comando"):
+        await knx_gateway.set_light_state("inst-1", "luce-1", True)
+    assert knx_api.writes == []
+
+
+@pytest.mark.parametrize("light_id", ["porta", "luce-9", " "])
+async def test_command_on_something_that_is_not_a_light(knx_api, knx_gateway, light_id):
+    with pytest.raises(NotFoundError, match="non esiste"):
+        await knx_gateway.set_light_state("inst-1", light_id, True)
+    assert knx_api.writes == []
+
+
+@pytest.mark.parametrize(
+    ("status", "error", "message"),
+    [
+        (403, AccessDeniedError, "scope 'write' in AURA_KNX_SCOPE e poi un nuovo login"),
+        (400, GatewayError, "rifiutato il valore del comando"),
+        (422, GatewayError, "rifiutato il valore del comando"),
+        (404, NotFoundError, "Elemento non trovato"),
+        (501, GatewayError, "non supportata"),
+    ],
+)
+async def test_command_errors(knx_api, knx_gateway, status, error, message):
+    knx_api.write_status = status
+    with pytest.raises(error, match=message):
+        await knx_gateway.set_light_state("inst-1", "luce-1", False)
+    assert (await knx_gateway.get_light_state("inst-1", "luce-1")).is_on
+
+
+async def test_accepted_command_is_a_success(knx_api, knx_gateway):
+    knx_api.write_status = 202
+    command = await knx_gateway.set_light_state("inst-1", "luce-1", False)
+    assert command.requested_on is False
+
+
+async def test_command_renews_an_expired_token(knx_api):
+    settings = KnxSettings(
+        base_url=BASE_URL, access_token="scaduto", client_id="aura", refresh_token="r-0"
+    )
+    client = KnxApiClient(settings, transport=knx_api.transport())
+    await client.put_datapoint_values({"luce-1-dp0": "off"})
+    puts = [r for r in knx_api.requests if r.method == "PUT"]
+    assert [r.headers["Authorization"] for r in puts] == ["Bearer scaduto", "Bearer token-1"]
+    assert len(knx_api.writes) == 1
+    await client.aclose()
+
+
+def add_light_group(api, types=("acme:lightGroup",)) -> None:
+    api.add_function(
+        "gruppo-luci",
+        "Tutte le luci",
+        list(types),
+        room="Intero impianto",
+        datapoints=[switch_datapoint("on")],
+    )
+
+
+async def test_light_group_is_not_a_light(knx_api, knx_gateway):
+    add_light_group(knx_api)
+    functions = {f.id: f for f in await knx_gateway.list_functions("inst-1")}
+    assert functions["gruppo-luci"].is_group
+    assert not functions["gruppo-luci"].is_light
+    assert not functions["luce-1"].is_group
+    assert "gruppo-luci" not in [light.id for light in await knx_gateway.list_lights("inst-1")]
+
+
+@pytest.mark.parametrize("call", ["get", "set"])
+async def test_light_group_is_refused_with_a_clear_message(knx_api, knx_gateway, call):
+    add_light_group(knx_api)
+    with pytest.raises(GatewayError, match="'Tutte le luci' è un gruppo di funzioni"):
+        if call == "get":
+            await knx_gateway.get_light_state("inst-1", "gruppo-luci")
+        else:
+            await knx_gateway.set_light_state("inst-1", "gruppo-luci", False)
+    assert knx_api.writes == []
+
+
+async def test_group_types_are_configurable(knx_api, make_knx_gateway, knx_settings):
+    add_light_group(knx_api, types=("acme:SS_Light_Multi",))
+    default = {f.id: f for f in await make_knx_gateway(knx_settings).list_functions("inst-1")}
+    assert default["gruppo-luci"].is_light
+    settings = replace(knx_settings, knx=replace(knx_settings.knx, group_types=("multi",)))
+    lights = await make_knx_gateway(settings).list_lights("inst-1")
+    assert [light.id for light in lights] == ["luce-1", "luce-2", "luce-3"]
+
+
+def add_kit_light_group(api) -> None:
+    """Come nel kit: stessi tipi e punti dati di una luce, ma nell'ambiente radice."""
+    api.add_function(
+        "luce-generale",
+        "Luci di casa",
+        ["knx:switchLight", "urn:knx:fct.switchLight"],
+        room="Casa",
+        datapoints=[switch_datapoint("on")],
+        at_root=True,
+    )
+
+
+async def test_function_in_the_root_location_is_a_group(knx_api, knx_gateway):
+    add_kit_light_group(knx_api)
+    functions = {f.id: f for f in await knx_gateway.list_functions("inst-1")}
+    assert functions["luce-generale"].is_group
+    assert not functions["luce-generale"].is_light
+    assert functions["luce-generale"].room == "Casa"
+    assert [f.id for f in functions.values() if f.is_light] == ["luce-1", "luce-2", "luce-3"]
+    lights = await knx_gateway.list_lights("inst-1")
+    assert [light.id for light in lights] == ["luce-1", "luce-2", "luce-3"]
+
+
+@pytest.mark.parametrize("call", ["get", "set"])
+async def test_group_in_the_root_location_is_refused(knx_api, knx_gateway, call):
+    add_kit_light_group(knx_api)
+    with pytest.raises(GatewayError, match="'Luci di casa' è un gruppo di funzioni"):
+        if call == "get":
+            await knx_gateway.get_light_state("inst-1", "luce-generale")
+        else:
+            await knx_gateway.set_light_state("inst-1", "luce-generale", False)
+    assert knx_api.writes == []
+
+
+async def test_lights_in_rooms_are_still_commanded(knx_api, knx_gateway):
+    add_kit_light_group(knx_api)
+    await knx_gateway.set_light_state("inst-1", "luce-1", False)
+    assert knx_api.writes[-1]["data"][0]["id"] == "luce-1-dp0"
+
+
+async def test_root_is_asked_once_per_location(knx_api, knx_gateway):
+    add_kit_light_group(knx_api)
+    knx_api.add_function("presa", "Presa soggiorno", ["knx:switching"], room="Soggiorno")
+    await knx_gateway.list_functions("inst-1")
+    asked = [r.url.path for r in knx_api.requests if r.url.path.endswith("/parentlocation")]
+    assert sorted(asked) == [
+        f"/api/v1/locations/loc-{room}/parentlocation"
+        for room in ("Bagno", "Camera da letto", "Casa", "Ingresso", "Soggiorno")
+    ]
+
+
+@pytest.mark.parametrize("status", [404, 501])
+async def test_without_parent_location_nothing_is_deduced(knx_api, knx_gateway, status):
+    add_kit_light_group(knx_api)
+    knx_api.statuses["/locations/loc-Casa/parentlocation"] = status
+    lights = await knx_gateway.list_lights("inst-1")
+    assert "luce-generale" in [light.id for light in lights]
+    assert (await knx_gateway.get_light_state("inst-1", "luce-generale")).is_on

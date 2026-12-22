@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "aura"
-version = "0.3.0"
+version = "0.4.0"
 description = "Proof of Concept di AURA: server e client MCP che collegano i servizi AI agli impianti Vimar tramite le KNX IoT 3rd Party API"
 readme = "README.md"
 license = "MIT"
@@ -18,6 +18,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+    "mypy==2.5.0",
     "pytest==9.2.0",
     "pytest-cov==7.1.0",
     "ruff==0.17.5",
@@ -44,6 +45,12 @@ source = ["aura"]
 [tool.coverage.report]
 fail_under = 75
 show_missing = true
+
+[tool.mypy]
+# Controllo dei tipi del codice del prodotto (Norme di Progetto, §3.4.2; azione A48).
+python_version = "3.14"
+files = ["src"]
+strict = true
 
 [tool.ruff]
 line-length = 100

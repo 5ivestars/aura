@@ -8,7 +8,7 @@ cambiando solo la configurazione.
 
 from typing import Protocol
 
-from aura.domain import AccessStatus, Function, Installation, Light, LightState
+from aura.domain import AccessStatus, Function, Installation, Light, LightCommand, LightState
 
 __all__ = ["InstallationGateway"]
 
@@ -32,9 +32,13 @@ class InstallationGateway(Protocol):
         ...
 
     async def list_lights(self, installation_id: str) -> list[Light]:
-        """Restituisce le luci di un impianto."""
+        """Restituisce le luci singole di un impianto, senza i gruppi di funzioni."""
         ...
 
     async def get_light_state(self, installation_id: str, light_id: str) -> LightState:
         """Restituisce lo stato attuale di una luce."""
+        ...
+
+    async def set_light_state(self, installation_id: str, light_id: str, on: bool) -> LightCommand:
+        """Accende (`on` vero) o spegne una luce e restituisce l'esito del comando."""
         ...
