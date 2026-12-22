@@ -4,6 +4,8 @@ Esempi:
     aura-client tools
     aura-client call list_installations
     aura-client call get_light_state --arg installation_id=kit-demo --arg light_id=luce-1
+    aura-client call set_lights_state --arg installation_id=kit-demo \
+        --arg 'light_ids=["luce-1","luce-2"]' --arg on=false
 """
 
 import argparse
@@ -32,19 +34,31 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         action="append",
         default=[],
         metavar="NOME=VALORE",
-        help="Argomento dello strumento; si può ripetere.",
+        help="Argomento dello strumento; si può ripetere. Un elenco si scrive in JSON.",
     )
     return parser.parse_args(argv)
 
 
-def _parse_tool_args(pairs: list[str]) -> dict[str, str]:
-    arguments: dict[str, str] = {}
+def _parse_tool_args(pairs: list[str]) -> dict[str, Any]:
+    arguments: dict[str, Any] = {}
     for pair in pairs:
         name, sep, value = pair.partition("=")
         if not sep or not name:
             raise SystemExit(f"Argomento non valido: '{pair}'. Usare NOME=VALORE.")
-        arguments[name] = value
+        arguments[name] = _parse_value(name, value)
     return arguments
+
+
+def _parse_value(name: str, value: str) -> Any:
+    """Gli elenchi si scrivono in JSON; gli altri valori restano testo (anche gli id numerici)."""
+    if not value.startswith("["):
+        return value
+    try:
+        return json.loads(value)
+    except json.JSONDecodeError:
+        raise SystemExit(
+            f'Elenco non valido per \'{name}\': usare JSON, per esempio ["a","b"].'
+        ) from None
 
 
 async def run(argv: list[str] | None = None, transport: Any = None) -> int:

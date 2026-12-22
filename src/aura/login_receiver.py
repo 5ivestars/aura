@@ -51,7 +51,7 @@ class RedirectReceiver:
         self._server: asyncio.Server | None = None
         self._received: asyncio.Future[str] | None = None
         self._result: asyncio.Future[tuple[bool, str]] | None = None
-        self._answers: set[asyncio.Task] = set()
+        self._answers: set[asyncio.Task[None]] = set()
 
     async def start(self) -> None:
         """Apre la porta; solleva OSError se è occupata o non disponibile."""
@@ -119,7 +119,9 @@ class RedirectReceiver:
                 "AURA ha già ricevuto il ritorno del login: guardare il terminale.",
             )
             return
-        self._answers.add(asyncio.current_task())
+        task = asyncio.current_task()
+        if task is not None:  # pragma: no branch - sempre vero nel gestore della connessione
+            self._answers.add(task)
         self._received.set_result(f"{self._origin}{target}")
         try:
             ok, message = await asyncio.wait_for(

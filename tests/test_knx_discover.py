@@ -180,7 +180,11 @@ async def test_probe_counts_without_returning_data():
     api.raw_bodies["/vettore"] = b"[1, 2]"
     api.raw_bodies["/vuoto"] = b'{"meta": {}}'
     settings_ = KnxSettings(
-        base_url=BASE_URL, access_token="scaduto", client_id="aura", client_secret="segreto"
+        base_url=BASE_URL,
+        access_token="scaduto",
+        client_id="aura",
+        client_secret="segreto",
+        refresh_token="rinnovo-0",
     )
     client = KnxApiClient(settings_, transport=api.transport())
     try:

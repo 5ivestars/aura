@@ -14,7 +14,7 @@ services:
     volumes:
       - aura-state:/var/lib/aura # Persistenza fuori dalla cartella del progetto
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000" # Solo da questo computer: il server MCP non ha autenticazione
     restart: unless-stopped
 
 volumes:

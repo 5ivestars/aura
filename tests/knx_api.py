@@ -2,7 +2,8 @@
 
 Le risposte seguono il formato degli esempi della specifica pubblica KNX IoT 3rd Party
 API 2.1.0 (KNX Association, licenza MIT): JSON:API, `meta.collection` per le collezioni,
-token Bearer dall'endpoint `/oauth/access`. I dati imitano il kit Vimar con nomi inventati.
+token Bearer dall'endpoint `/oauth/access`, scrittura dei valori con `PUT /datapoints/values`.
+I dati imitano il kit Vimar con nomi inventati.
 """
 
 import base64
@@ -66,6 +67,10 @@ class FakeKnxApi:
         self.logout_requests: list[dict[str, Any]] = []
         self.base_path = "/api/v1"
         self.well_known: dict | None = None
+        self.writes: list[dict] = []
+        self.write_status = 204
+        # Ambienti senza ambiente superiore: l'impianto stesso, dove il kit tiene i gruppi.
+        self.root_locations: set[str] = set()
 
     @classmethod
     def with_kit(cls) -> FakeKnxApi:
@@ -105,6 +110,7 @@ class FakeKnxApi:
         room: str | None,
         datapoints: list[dict] | None = None,
         trade: str | None = None,
+        at_root: bool = False,
     ) -> None:
         item = _item(function_id, "function", title)
         item["meta"] = {"@type": types}
@@ -112,6 +118,8 @@ class FakeKnxApi:
             item["attributes"]["tag:operatesForTrade"] = trade
         self.functions[function_id] = item
         self.locations[function_id] = _item(f"loc-{room}", "location", room) if room else None
+        if room and at_root:
+            self.root_locations.add(f"loc-{room}")
         self.datapoints[function_id] = [
             {"id": f"{function_id}-dp{index}", **dp} for index, dp in enumerate(datapoints or [])
         ]
@@ -120,6 +128,8 @@ class FakeKnxApi:
         return httpx2.MockTransport(self.handle)
 
     def handle(self, request: httpx2.Request) -> httpx2.Response:
+        if request.method == "PUT":
+            return self._write(request)
         if request.method == "POST" and request.url.path.endswith("/logout"):
             self.logout_requests.append(_form(request))
             return httpx2.Response(self.logout_status)
@@ -154,7 +164,37 @@ class FakeKnxApi:
                 return _single(self.locations[function_id])
             case ["functions", function_id, "datapoints"] if function_id in self.functions:
                 return _collection(self.datapoints[function_id], request)
+            case ["locations", location_id, "parentlocation"] if (
+                location_id in self._location_ids()
+            ):
+                if location_id in self.root_locations:
+                    return _single(None)
+                return _single(_item("loc-impianto", "location", "Impianto"))
         return _error(404, "Not Found")
+
+    def _location_ids(self) -> set[str]:
+        return {location["id"] for location in self.locations.values() if location}
+
+    def _write(self, request: httpx2.Request) -> httpx2.Response:
+        """Scrive i valori come updateDatapoints: dopo il comando l'impianto aggiorna lo stato."""
+        self.requests.append(request)
+        if request.url.path != f"{self.base_path}/datapoints/values":
+            return _error(404, "Not Found")
+        if self._bearer(request) not in self.valid_tokens:
+            return _error(401, "Unauthorized")
+        body = json.loads(request.content)
+        self.writes.append(body)
+        if self.write_status >= 300:
+            return _error(self.write_status, "Errore")
+        for item in body["data"]:
+            assert item["type"] == "datapoint"
+            assert isinstance(item["attributes"]["value"], str)
+            for datapoints in self.datapoints.values():
+                if any(dp["id"] == item["id"] for dp in datapoints):
+                    for dp in datapoints:
+                        if dp["attributes"].get("readable") is not False:
+                            dp["attributes"]["value"] = item["attributes"]["value"]
+        return httpx2.Response(self.write_status)
 
     def _well_known(self, request: httpx2.Request) -> httpx2.Response:
         if self._bearer(request) not in self.valid_tokens:

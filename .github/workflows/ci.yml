@@ -25,6 +25,8 @@ jobs:
         run: ruff check .
       - name: Formattazione
         run: ruff format --check .
+      - name: Controllo dei tipi (mypy)
+        run: mypy
       - name: Test con copertura (minimo 75%)
         run: pytest --cov-report=json
       - name: Metriche nel riepilogo (MPS-1, MPS-5, MPS-6, MPS-9)

@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 from aura.errors import ConfigError
 
-__all__ = ["DEFAULT_LIGHT_TYPES", "KnxSettings", "Settings"]
+__all__ = ["DEFAULT_GROUP_TYPES", "DEFAULT_LIGHT_TYPES", "DEFAULT_SCOPE", "KnxSettings", "Settings"]
 
 _BACKENDS = ("fake", "knx")
 _LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
@@ -16,11 +16,10 @@ _LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 _LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1", "host.docker.internal")
 
 DEFAULT_LIGHT_TYPES = ("light", "lighting", "dimming")
+DEFAULT_GROUP_TYPES = ("group", "gruppo")
+# Scope della specifica pubblica: read per leggere, write per i comandi.
+DEFAULT_SCOPE = "read write"
 _CLIENT_AUTH_METHODS = ("basic", "post")
-# Modi di accesso OAuth2 che si possono scegliere con AURA_KNX_GRANT.
-_CLIENT_CREDENTIALS = "client_credentials"
-_AUTHORIZATION_CODE = "authorization_code"
-_GRANTS = (_CLIENT_CREDENTIALS, _AUTHORIZATION_CODE)
 _TRUE_VALUES = ("true", "1", "yes", "si", "sì", "on")
 _FALSE_VALUES = ("false", "0", "no", "off", "")
 
@@ -43,30 +42,16 @@ class KnxSettings:
     client_id: str = ""
     client_secret: str = field(default="", repr=False)
     refresh_token: str = field(default="", repr=False)
-    scope: str = "read"
+    scope: str = DEFAULT_SCOPE
     client_auth: str = "basic"
-    grant: str = ""
     timeout: float = 10.0
     light_types: tuple[str, ...] = DEFAULT_LIGHT_TYPES
+    group_types: tuple[str, ...] = DEFAULT_GROUP_TYPES
     http_trace: bool = False
 
     @property
-    def client_credentials_only(self) -> bool:
-        """True se AURA usa solo client id e secret (AURA_KNX_GRANT=client_credentials).
-
-        In questo modo non c'è login dell'utente e non si usano refresh token: il token
-        si chiede di nuovo con le credenziali del client ogni volta che scade.
-        """
-        return self.grant == _CLIENT_CREDENTIALS
-
-    @property
     def user_login(self) -> bool:
-        """True se l'accesso richiede il login dell'utente (OAuth2 authorization code).
-
-        Senza AURA_KNX_GRANT lo si deduce dalla presenza di AURA_KNX_AUTHORIZE_URL.
-        """
-        if self.grant:
-            return self.grant == _AUTHORIZATION_CODE
+        """True se l'accesso usa il login dell'utente (OAuth2 authorization code con PKCE)."""
         return bool(self.authorize_url)
 
     @property
@@ -74,12 +59,8 @@ class KnxSettings:
         """Descrizione del modo di accesso, per i log e i messaggi (senza valori)."""
         if self.user_login:
             return "login dell'utente (authorization_code)"
-        if self.client_credentials_only:
-            return "credenziali del client (client_credentials)"
-        if self.client_id and self.refresh_token:
-            return "refresh token del client"
         if self.client_id:
-            return "credenziali del client (client_credentials)"
+            return "refresh token dell'utente (AURA_KNX_REFRESH_TOKEN)"
         return "token fisso (AURA_KNX_ACCESS_TOKEN)"
 
     @property
@@ -140,17 +121,17 @@ def _knx_from_env(env: Mapping[str, str]) -> KnxSettings:
         refresh_token=_value(env, "AURA_KNX_REFRESH_TOKEN"),
         authorize_url=_value(env, "AURA_KNX_AUTHORIZE_URL"),
         redirect_uri=_value(env, "AURA_KNX_REDIRECT_URI"),
-        grant=_grant(env),
     )
     _check_access(access)
     token_file = _value(env, "AURA_KNX_TOKEN_FILE")
     return replace(
         access,
         token_file=os.path.expanduser(token_file) if token_file else "",
-        scope=_value(env, "AURA_KNX_SCOPE") or "read",
+        scope=_value(env, "AURA_KNX_SCOPE") or DEFAULT_SCOPE,
         client_auth=_client_auth(env),
         timeout=_timeout(env),
-        light_types=_light_types(env),
+        light_types=_terms(env, "AURA_KNX_LIGHT_TYPES", DEFAULT_LIGHT_TYPES),
+        group_types=_terms(env, "AURA_KNX_GROUP_TYPES", DEFAULT_GROUP_TYPES),
         http_trace=_http_trace(env),
     )
 
@@ -174,44 +155,26 @@ def _optional_url(env: Mapping[str, str], name: str) -> str:
     return url
 
 
-def _grant(env: Mapping[str, str]) -> str:
-    grant = _value(env, "AURA_KNX_GRANT").lower()
-    if grant and grant not in _GRANTS:
-        raise ConfigError(f"AURA_KNX_GRANT deve valere {' o '.join(_GRANTS)}, non '{grant}'.")
-    return grant
-
-
 def _check_access(knx: KnxSettings) -> None:
-    """Controlla che le variabili bastino per il modo di accesso scelto."""
-    if knx.grant == _CLIENT_CREDENTIALS:
-        # Le variabili del login dell'utente possono restare nel file: qui non si usano.
-        _check_client_credentials(knx.client_id, knx.client_secret)
-    elif not knx.access_token and not knx.client_id:
-        raise ConfigError(
-            "Con AURA_BACKEND=knx serve AURA_KNX_ACCESS_TOKEN oppure AURA_KNX_CLIENT_ID "
-            "(con AURA_KNX_CLIENT_SECRET o AURA_KNX_REFRESH_TOKEN)."
-        )
-    elif knx.user_login:
+    """Controlla che le variabili bastino per il modo di accesso scelto.
+
+    Con un client OAuth2 l'accesso è sempre dell'utente: con il login (authorization code)
+    oppure con un suo refresh token. Le sole credenziali del client non bastano, perché il
+    servizio reale non le accetta (verbale esterno del 2026-12-09).
+    """
+    if knx.user_login:
         _check_login(knx.authorize_url, knx.redirect_uri, knx.token_url, knx.client_id)
-    elif knx.client_id and not (knx.client_secret or knx.refresh_token or knx.access_token):
+    elif knx.client_id and not knx.refresh_token:
         raise ConfigError(
-            "AURA_KNX_CLIENT_ID da solo non basta: aggiungere AURA_KNX_CLIENT_SECRET "
-            "o AURA_KNX_REFRESH_TOKEN."
+            "Con AURA_KNX_CLIENT_ID serve il login dell'utente (AURA_KNX_AUTHORIZE_URL, "
+            "AURA_KNX_TOKEN_URL e AURA_KNX_REDIRECT_URI, poi aura-knx-login) oppure "
+            "AURA_KNX_REFRESH_TOKEN."
         )
-
-
-def _check_client_credentials(client_id: str, client_secret: str) -> None:
-    missing = [
-        name
-        for name, present in (
-            ("AURA_KNX_CLIENT_ID", client_id),
-            ("AURA_KNX_CLIENT_SECRET", client_secret),
+    elif not knx.client_id and not knx.access_token:
+        raise ConfigError(
+            "Con AURA_BACKEND=knx serve il login dell'utente (AURA_KNX_CLIENT_ID e "
+            "AURA_KNX_AUTHORIZE_URL) oppure AURA_KNX_ACCESS_TOKEN."
         )
-        if not present
-    ]
-    if missing:
-        verb = "serve" if len(missing) == 1 else "servono"
-        raise ConfigError(f"Con AURA_KNX_GRANT=client_credentials {verb} {' e '.join(missing)}.")
 
 
 def _client_auth(env: Mapping[str, str]) -> str:
@@ -232,10 +195,10 @@ def _timeout(env: Mapping[str, str]) -> float:
     return timeout
 
 
-def _light_types(env: Mapping[str, str]) -> tuple[str, ...]:
-    raw_types = _value(env, "AURA_KNX_LIGHT_TYPES")
-    light_types = tuple(t.strip().lower() for t in raw_types.split(",") if t.strip())
-    return light_types or DEFAULT_LIGHT_TYPES
+def _terms(env: Mapping[str, str], name: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    """Elenco di termini separati da virgole, in minuscolo; se è vuoto vale il predefinito."""
+    terms = tuple(t.strip().lower() for t in _value(env, name).split(",") if t.strip())
+    return terms or default
 
 
 def _http_trace(env: Mapping[str, str]) -> bool:

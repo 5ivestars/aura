@@ -35,6 +35,35 @@ async def test_reports_tool_errors(server, capsys):
     assert "non esiste" in capsys.readouterr().err
 
 
+async def test_list_arguments_are_json(server, capsys):
+    argv = [
+        "call",
+        "set_lights_state",
+        "--arg",
+        "installation_id=kit-demo",
+        "--arg",
+        'light_ids=["luce-2","luce-3"]',
+        "--arg",
+        "on=true",
+    ]
+    assert await client.run(argv, transport=server) == 1
+    error = capsys.readouterr().err
+    assert "Luce bagno (Bagno); Luce camera (Camera da letto)" in error
+    assert "confirmation_code=" in error
+
+
+def test_other_values_stay_text():
+    assert client._parse_tool_args(["light_id=123", "on=false"]) == {
+        "light_id": "123",
+        "on": "false",
+    }
+
+
+async def test_rejects_malformed_list(server):
+    with pytest.raises(SystemExit, match="Elenco non valido per 'light_ids'"):
+        await client.run(["call", "set_lights_state", "--arg", "light_ids=[luce"], transport=server)
+
+
 async def test_rejects_malformed_arguments(server):
     with pytest.raises(SystemExit, match="NOME=VALORE"):
         await client.run(["call", "list_lights", "--arg", "senza-uguale"], transport=server)

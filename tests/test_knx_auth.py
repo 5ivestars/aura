@@ -1,4 +1,4 @@
-"""Test dei token OAuth2 sul finto servizio: token fisso, client_credentials, refresh e login."""
+"""Test dei token OAuth2 sul finto servizio: token fisso, refresh token dell'utente e login."""
 
 import httpx2
 import pytest
@@ -12,7 +12,9 @@ from aura.token_store import TokenStore
 
 pytestmark = pytest.mark.anyio
 
-CLIENT = KnxSettings(base_url=BASE_URL, client_id="aura", client_secret="segreto")
+CLIENT = KnxSettings(
+    base_url=BASE_URL, client_id="aura", client_secret="segreto", refresh_token="refresh-0"
+)
 
 
 def make_client(api: FakeKnxApi, settings: KnxSettings) -> KnxApiClient:
@@ -38,13 +40,13 @@ def test_token_url_defaults_to_oauth_access():
     assert custom.resolved_token_url == "https://auth.example.test/token"
 
 
-async def test_client_credentials_with_basic_auth():
+async def test_refresh_token_with_basic_auth():
     api = FakeKnxApi()
     client = make_client(api, CLIENT)
     await client.get_collection("/installations")
     await client.get_collection("/installations")
     assert api.token_requests == [
-        {"grant_type": "client_credentials", "scope": "read", "basic": "aura:segreto"}
+        {"grant_type": "refresh_token", "refresh_token": "refresh-0", "basic": "aura:segreto"}
     ]
     assert api.requests[0].headers["Authorization"] == "Bearer token-1"
 
@@ -64,9 +66,7 @@ async def test_public_client_with_refresh_token_rotation():
 
 async def test_expired_access_token_is_renewed_on_401():
     api = FakeKnxApi()
-    settings = KnxSettings(
-        base_url=BASE_URL, access_token="scaduto", client_id="aura", client_secret="segreto"
-    )
+    settings = KnxSettings(**{**CLIENT.__dict__, "access_token": "scaduto"})
     client = make_client(api, settings)
     assert await client.get_collection("/installations")
     assert len(api.token_requests) == 1
@@ -114,7 +114,7 @@ async def test_token_rejection_explains_oauth_error(code, message, caplog):
     api.token_error = code
     with pytest.raises(AccessDeniedError, match=message):
         await make_client(api, CLIENT).get_collection("/installations")
-    assert "grant client_credentials" in caplog.text
+    assert "grant refresh_token" in caplog.text
     assert "segreto" not in caplog.text
 
 
@@ -127,16 +127,14 @@ async def test_token_rejection_without_json():
             await OAuth2Token(CLIENT, http).get_token()
 
 
-async def test_client_credentials_in_body():
+async def test_client_secret_in_body():
     api = FakeKnxApi()
-    settings = KnxSettings(
-        base_url=BASE_URL, client_id="aura", client_secret="segreto", client_auth="post"
-    )
+    settings = KnxSettings(**{**CLIENT.__dict__, "client_auth": "post"})
     await make_client(api, settings).get_collection("/installations")
     assert api.token_requests == [
         {
-            "grant_type": "client_credentials",
-            "scope": "read",
+            "grant_type": "refresh_token",
+            "refresh_token": "refresh-0",
             "client_id": "aura",
             "client_secret": "segreto",
         }
@@ -364,86 +362,24 @@ def test_provider_uses_token_file(tmp_path):
     assert provider._store.path == tmp_path / "t.json"
 
 
-async def test_invalid_refresh_token_from_config_falls_back_to_client_credentials():
+async def test_invalid_refresh_token_from_config_asks_for_login():
     api = FakeKnxApi()
     api.token_status = 400
     api.token_error = "invalid_grant"
-    settings = KnxSettings(**{**CLIENT.__dict__, "refresh_token": "scaduto"})
-    client = make_client(api, settings)
+    client = make_client(api, CLIENT)
     with pytest.raises(AccessDeniedError, match="invalid_grant"):
         await client.get_collection("/installations")
     api.token_status = 200
-    assert await client.get_collection("/installations")
-    assert [form["grant_type"] for form in api.token_requests] == [
-        "refresh_token",
-        "client_credentials",
-    ]
+    with pytest.raises(AccessDeniedError, match="Serve il login"):
+        await client.get_collection("/installations")
+    assert [form["grant_type"] for form in api.token_requests] == ["refresh_token"]
 
 
-CLIENT_ONLY = KnxSettings(
-    **{
-        **LOGIN.__dict__,
-        "grant": "client_credentials",
-        "access_token": "fisso",
-        "refresh_token": "da-config",
-    }
-)
-
-
-async def test_client_credentials_only_ignores_tokens_and_file(tmp_path):
+async def test_client_credentials_alone_are_never_used():
+    # Il servizio reale non accetta le sole credenziali del client (D101): senza login
+    # né refresh token AURA chiede il login, senza chiamare l'endpoint dei token.
     api = FakeKnxApi()
-    now = [0.0]
-    store = TokenStore(tmp_path / "token.json")
-    store.save("refresh-0")
-    async with httpx2.AsyncClient(transport=api.transport()) as http:
-        tokens = OAuth2Token(CLIENT_ONLY, http, clock=lambda: now[0], store=store)
-        assert await tokens.get_token() == "token-1"
-        assert tokens.token_info == {"token_type": "Bearer", "expires_in": 1440}
-        now[0] = 1440.0
-        assert await tokens.get_token() == "token-2"
-        tokens.invalidate()
-        assert await tokens.get_token() == "token-3"
-    assert [form["grant_type"] for form in api.token_requests] == ["client_credentials"] * 3
-    assert api.token_requests[0] == {
-        "grant_type": "client_credentials",
-        "scope": "openid knx",
-        "basic": "aura:segreto",
-    }
-    # Il refresh token restituito dal servizio si ignora e il file resta com'era.
-    assert store.load() == "refresh-0"
-
-
-def test_client_credentials_only_does_not_open_the_token_file(tmp_path):
-    settings = KnxSettings(**{**CLIENT_ONLY.__dict__, "token_file": str(tmp_path / "t.json")})
-    provider = create_token_provider(settings, httpx2.AsyncClient())
-    assert isinstance(provider, OAuth2Token)
-    assert provider._store is None
-
-
-@pytest.mark.parametrize(
-    ("code", "message"),
-    [
-        ("unauthorized_client", r"\(unauthorized_client\): .*Service accounts.*authorization_code"),
-        ("unsupported_grant_type", r"\(unsupported_grant_type\): .*AURA_KNX_GRANT"),
-        ("invalid_scope", r"\(invalid_scope\): .*offline_access"),
-        (
-            "invalid_client",
-            r"\(invalid_client\): .*altro valore di AURA_KNX_CLIENT_AUTH \(basic o post\)",
-        ),
-    ],
-)
-async def test_client_credentials_rejection_explains_what_to_do(code, message):
-    api = FakeKnxApi()
-    api.token_status = 401
-    api.token_error = code
-    with pytest.raises(AccessDeniedError, match=message):
-        await login_tokens(api, None, CLIENT_ONLY).get_token()
-
-
-async def test_logout_closes_an_old_user_session_in_client_credentials_mode(tmp_path):
-    api = FakeKnxApi()
-    store = TokenStore(tmp_path / "token.json")
-    store.save("refresh-0")
-    assert await login_tokens(api, store, CLIENT_ONLY).logout() == 204
-    assert api.logout_requests[0]["refresh_token"] == "refresh-0"
-    assert store.load() == ""
+    settings = KnxSettings(base_url=BASE_URL, client_id="aura", client_secret="segreto")
+    with pytest.raises(AccessDeniedError, match="aura-knx-login"):
+        await make_client(api, settings).get_collection("/installations")
+    assert api.token_requests == []

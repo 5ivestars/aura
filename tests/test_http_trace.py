@@ -16,7 +16,13 @@ from aura.knx_client import KnxApiClient
 
 pytestmark = pytest.mark.anyio
 
-TRACED = KnxSettings(base_url=BASE_URL, client_id="aura", client_secret="segreto", http_trace=True)
+TRACED = KnxSettings(
+    base_url=BASE_URL,
+    client_id="aura",
+    client_secret="segreto",
+    refresh_token="rinnovo-0",
+    http_trace=True,
+)
 
 
 def exchange(response: httpx2.Response, request: httpx2.Request) -> str:
@@ -27,7 +33,7 @@ def exchange(response: httpx2.Response, request: httpx2.Request) -> str:
 async def test_trace_is_off_by_default(caplog):
     caplog.set_level(logging.INFO)
     api = FakeKnxApi()
-    settings = KnxSettings(base_url=BASE_URL, client_id="aura", client_secret="segreto")
+    settings = KnxSettings(base_url=BASE_URL, access_token="token-di-prova")
     await KnxApiClient(settings, transport=api.transport()).get_collection("/installations")
     assert "Traccia HTTP" not in caplog.text
 
@@ -40,14 +46,14 @@ async def test_trace_shows_whole_exchange_without_secrets(caplog):
     assert "Traccia HTTP attiva" in text
     assert f">>> POST {BASE_URL}/oauth/access" in text
     assert "authorization: Basic <nascosto: client id 4 caratteri; secret 7 caratteri>" in text
-    assert "    grant_type=client_credentials\n    scope=read" in text
+    assert "    grant_type=refresh_token\n    refresh_token=<nascosto: 9 caratteri>" in text
     assert "<<< HTTP/1.1 200 OK" in text
     assert '"access_token": "<nascosto: 7 caratteri>"' in text
     assert '"token_type": "Bearer"' in text
     assert f">>> GET {BASE_URL}/installations?page%5Bnumber%5D=0" in text
     assert "authorization: Bearer <nascosto: 7 caratteri>" in text
     assert '"title": "Casa di prova"' in text
-    for secret in ("segreto", "token-1", "refresh-1", "YXVyYTpzZWdyZXRv"):
+    for secret in ("segreto", "token-1", "rinnovo-0", "refresh-1", "YXVyYTpzZWdyZXRv"):
         assert secret not in text
 
 
@@ -63,6 +69,7 @@ async def test_trace_of_rejected_token_with_html_page(caplog):
         base_url=BASE_URL,
         client_id=" aura",
         client_secret="'segreto'",
+        refresh_token="rinnovo-0",
         client_auth="post",
         http_trace=True,
     )

@@ -57,14 +57,13 @@ def test_main_stops_on_invalid_configuration(monkeypatch):
 def test_main_logs_the_knx_access_mode(monkeypatch, caplog):
     monkeypatch.setenv("AURA_BACKEND", "knx")
     monkeypatch.setenv("AURA_KNX_BASE_URL", "https://knx.example.test/api/v1")
-    monkeypatch.setenv("AURA_KNX_GRANT", "client_credentials")
     monkeypatch.setenv("AURA_KNX_CLIENT_ID", "aura")
     monkeypatch.setenv("AURA_KNX_CLIENT_SECRET", "segreto")
+    monkeypatch.setenv("AURA_KNX_REFRESH_TOKEN", "rinnovo")
     monkeypatch.setattr(entrypoint, "build_server", lambda gateway: _NoopServer())
     with caplog.at_level(logging.INFO):
         entrypoint.main()
-    assert "Accesso alle KNX IoT 3rd Party API: credenziali del client (client_credentials)" in (
-        caplog.text
-    )
+    assert "Accesso alle KNX IoT 3rd Party API: refresh token dell'utente" in caplog.text
     assert "segreto" not in caplog.text
+    assert "rinnovo" not in caplog.text
     logging.getLogger("httpx2").setLevel(logging.NOTSET)

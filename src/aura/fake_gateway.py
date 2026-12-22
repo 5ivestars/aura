@@ -1,19 +1,31 @@
 """Impianto simulato in memoria, per lo sviluppo e per i test automatici.
 
 I dati di esempio riprendono il kit View Wireless fornito da Vimar: un impianto
-con quattro ambienti (Ingresso, Soggiorno, Bagno, Camera da letto), tre luci e
-gli altri dispositivi del kit. Nomi, identificativi e stati sono inventati; come tipi
-compaiono solo quelli degli esempi della specifica KNX IoT 3rd Party API.
+con quattro ambienti (Ingresso, Soggiorno, Bagno, Camera da letto), tre luci, il
+gruppo luci dell'intero impianto e gli altri dispositivi del kit. Nomi, identificativi
+e stati sono inventati; come tipi compaiono solo quelli degli esempi della specifica
+KNX IoT 3rd Party API.
 """
 
 from dataclasses import dataclass, field
 
-from aura.domain import AccessStatus, Function, Installation, Light, LightState
-from aura.errors import AccessDeniedError, NotFoundError
+from aura.domain import (
+    AccessStatus,
+    Function,
+    Installation,
+    Light,
+    LightCommand,
+    LightState,
+    command_detail,
+    group_message,
+)
+from aura.errors import AccessDeniedError, GatewayError, NotFoundError
 
 __all__ = ["FakeGateway"]
 
 _LIGHT_TYPE = "knx:switchLight"
+# Come nel kit, il gruppo luci comprende le luci di tutti gli ambienti.
+_WHOLE_INSTALLATION = "Intero impianto"
 
 
 @dataclass
@@ -53,6 +65,15 @@ class FakeGateway:
         ):
             light = Function(id=light_id, name=name, room=room, is_light=True, types=(_LIGHT_TYPE,))
             demo.add(light, is_on=is_on)
+        group = Function(
+            id="gruppo-luci",
+            name="Tutte le luci",
+            room=_WHOLE_INSTALLATION,
+            is_light=False,
+            types=(_LIGHT_TYPE,),
+            is_group=True,
+        )
+        demo.add(group)
         return cls([demo], connected=connected)
 
     async def check_access(self) -> AccessStatus:
@@ -76,15 +97,32 @@ class FakeGateway:
         ]
 
     async def get_light_state(self, installation_id: str, light_id: str) -> LightState:
-        installation = self._get_installation(installation_id)
-        if light_id not in installation.light_states:
-            raise NotFoundError(
-                f"La luce '{light_id}' non esiste nell'impianto '{installation_id}'."
-            )
-        light = installation.functions[light_id]
+        installation, light = self._get_light(installation_id, light_id)
         return LightState(
             id=light.id, name=light.name, room=light.room, is_on=installation.light_states[light_id]
         )
+
+    async def set_light_state(self, installation_id: str, light_id: str, on: bool) -> LightCommand:
+        installation, light = self._get_light(installation_id, light_id)
+        installation.light_states[light_id] = on
+        return LightCommand(
+            id=light.id,
+            name=light.name,
+            room=light.room,
+            requested_on=on,
+            detail=command_detail(on),
+        )
+
+    def _get_light(self, installation_id: str, light_id: str) -> tuple[_FakeInstallation, Function]:
+        installation = self._get_installation(installation_id)
+        function = installation.functions.get(light_id)
+        if function is not None and function.is_group:
+            raise GatewayError(group_message(function.name))
+        if light_id not in installation.light_states or function is None:
+            raise NotFoundError(
+                f"La luce '{light_id}' non esiste nell'impianto '{installation_id}'."
+            )
+        return installation, function
 
     def _ensure_connected(self) -> None:
         if not self._connected:
